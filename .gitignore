@@ -1,0 +1,11 @@
+# Secrets / local env
+.env
+
+# Build artifacts
+/webhook-server
+/tmp/
+build-errors.log
+
+# Go
+*.test
+*.out
