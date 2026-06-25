@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -42,6 +43,7 @@ type WebhookTodoPostPayload struct {
 type Config struct {
 	port      string
 	authToken string
+	todoPath  string
 	todoFile  string
 }
 
@@ -53,21 +55,22 @@ func loadConfig() (Config, error) {
 		return Config{}, errors.New("AUTH_TOKEN must be set")
 	}
 
-	todoFile := os.Getenv("TODO_FILE")
-	if todoFile == "" {
+	todoPath := os.Getenv("TODO_PATH")
+	if todoPath == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return Config{}, fmt.Errorf("resolve home dir: %w", err)
 		}
-		todoFile = filepath.Join(home, "git", "todo", "inbox.txt")
+		todoPath = filepath.Join(home, "git", "todo")
 	}
+	todoFile := filepath.Join(todoPath, "inbox.txt")
 
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 
-	return Config{port: port, authToken: authToken, todoFile: todoFile}, nil
+	return Config{port: port, authToken: authToken, todoPath: todoPath, todoFile: todoFile}, nil
 }
 
 func main() {
@@ -80,7 +83,7 @@ func main() {
 	slog.Info("configuration loaded", "port", cfg.port, "todo_file", cfg.todoFile)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/webhook/todo", authorize(cfg.authToken, todoHandler(cfg.todoFile)))
+	mux.HandleFunc("/webhook/todo", authorize(cfg.authToken, todoHandler(cfg)))
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.port,
@@ -182,7 +185,7 @@ func loggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func todoHandler(todoFile string) http.HandlerFunc {
+func todoHandler(cfg Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -209,13 +212,45 @@ func todoHandler(todoFile string) http.HandlerFunc {
 
 		logger := loggerFrom(r.Context())
 
-		if err := writeTodo(todoFile, payload); err != nil {
+		if err := writeTodo(cfg.todoFile, payload); err != nil {
 			logger.Error("failed to write todo", "err", err)
 			http.Error(w, "failed to write todo", http.StatusInternalServerError)
 			return
 		}
+		logger.Info("todo written", "description", payload.Description, "file", cfg.todoFile)
 
-		logger.Info("todo written", "description", payload.Description, "file", todoFile)
+		checkoutOut, checkoutErr := IssueCommand("git", []string{"checkout", "main"}, cfg.todoPath)
+		if checkoutErr != nil {
+			logger.Error("failed checkout main", "err", checkoutErr)
+			http.Error(w, "failed to checkout main", http.StatusInternalServerError)
+			return
+		}
+		logger.Info(checkoutOut)
+
+		addOut, addErr := IssueCommand("git", []string{"add", "."}, cfg.todoPath)
+		if addErr != nil {
+			logger.Error("failed to stage todo", "err", addErr)
+			http.Error(w, "failed to stage todo", http.StatusInternalServerError)
+			return
+		}
+		logger.Info(addOut)
+
+		commitOut, commitErr := IssueCommand("git", []string{"commit", "-m", "[Automated] To-do creation at " + time.Now().Format("02-01-2006 15:04")}, cfg.todoPath)
+		if commitErr != nil {
+			logger.Error("failed to commit todo", "err", commitErr)
+			http.Error(w, "failed to commit todo", http.StatusInternalServerError)
+			return
+		}
+		logger.Info(commitOut)
+
+		pushOut, pushErr := IssueCommand("git", []string{"push"}, cfg.todoPath)
+		if pushErr != nil {
+			logger.Error("failed to push", "err", pushErr)
+			http.Error(w, "failed to push", http.StatusInternalServerError)
+			return
+		}
+		logger.Info(pushOut)
+
 		w.WriteHeader(http.StatusCreated)
 	}
 }
@@ -287,4 +322,16 @@ func writeTodo(path string, payload WebhookTodoPostPayload) error {
 	}
 
 	return nil
+}
+
+func IssueCommand(command string, args []string, dir string) (string, error) {
+	cmd := exec.Command(command, args...)
+	cmd.Dir = dir
+
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+
+	return string(out), nil
 }
