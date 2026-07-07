@@ -1,0 +1,25 @@
+services:
+  webhook-server:
+    build: .
+    image: webhook-server
+    restart: unless-stopped
+    # Run as 1000:1000 to match the host (LXC) file ownership. Overridable
+    # via APP_UID/APP_GID if that ever changes.
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      # Required: bearer token checked against the Authorization header.
+      AUTH_TOKEN: ${AUTH_TOKEN:?AUTH_TOKEN must be set}
+      # The server always listens on 8080 inside the container; map the host
+      # port via the ports section above.
+      PORT: 8080
+      # Where the todo repo is mounted (see volumes below).
+      TODO_PATH: /data/todo
+    volumes:
+      # The git repo the handler commits to and pushes. Must be writable by
+      # uid 1000 (the "app" user in the image / the host LXC user).
+      - ${TODO_REPO:-./todo}:/data/todo
+      # Committer identity and, for SSH remotes, keys. Mounted read-only.
+      - ${HOME}/.gitconfig:/home/app/.gitconfig:ro
+      - ${HOME}/.ssh:/home/app/.ssh:ro

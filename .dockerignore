@@ -1,0 +1,18 @@
+# Local secrets and env
+.env
+
+# Prebuilt binary (built inside the image instead)
+/webhook-server
+
+# VCS and tooling
+.git
+.claude
+tmp/
+build-errors.log
+
+# Tests / misc
+*.test
+*.out
+rest.http
+README.md
+.air.toml
